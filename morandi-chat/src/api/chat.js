@@ -19,19 +19,37 @@ const TOOL_AUTO_RETRY = 2; // 工具暂时性错误自动重试次数（指数�
 // 按 baseURL 缓存联网搜索工具声明（声明是静态的；不同 Kimi 端点/账号各存一份）
 const toolsCache = new Map();
 
+// 后端代理地址：非空时所有请求走后端（key 由服务端注入，前端不暴露）
+// 本地开发填 http://localhost:8787；生产填 workers 地址；留空则走原直发模式
+// 用户在浏览器 console 里 localStorage.setItem("morandi-chat-backend-url","http://localhost:8787") 即可切换
+const BACKEND_URL = (() => {
+  try { return localStorage.getItem("morandi-chat-backend-url") || ""; } catch { return ""; }
+})();
+
+// 统一解析 API 地址：走后端代理时路径变 /api/...；直发模式保持原路径
+function resolveApiUrl(config, type) {
+  if (BACKEND_URL) return `${BACKEND_URL}/api/${type}`;
+  if (type === "chat") return `${config.baseURL}/chat/completions`;
+  if (type === "tools") return `${config.baseURL}/formulas/${FORMULA_URI}/tools`;
+  if (type === "fibers") return `${config.baseURL}/formulas/${FORMULA_URI}/fibers`;
+  return `${config.baseURL}/${type}`;
+}
+
 async function authHeaders(config) {
-  return {
-    "Content-Type": "application/json",
-    Authorization: `Bearer ${config.apiKey}`,
-  };
+  const headers = { "Content-Type": "application/json" };
+  // 走后端时 key 由服务端注入，前端不带
+  if (!BACKEND_URL) headers.Authorization = `Bearer ${config.apiKey}`;
+  return headers;
 }
 
 // 获取联网搜索工具声明（进程内缓存，声明是静态的）
 async function getWebSearchTools(config) {
-  const cached = toolsCache.get(config.baseURL);
+  // 走后端代理时所有配置共用同一份声明；直发模式仍按服务商 baseURL 分别缓存
+  const cacheKey = BACKEND_URL ? `backend:${BACKEND_URL}` : config.baseURL;
+  const cached = toolsCache.get(cacheKey);
   if (cached) return cached;
-  const resp = await fetch(`${config.baseURL}/formulas/${FORMULA_URI}/tools`, {
-    headers: { Authorization: `Bearer ${config.apiKey}` },
+  const resp = await fetch(resolveApiUrl(config, "tools"), {
+    headers: BACKEND_URL ? {} : { Authorization: `Bearer ${config.apiKey}` },
   });
   if (!resp.ok) {
     const t = await resp.text();
@@ -68,7 +86,7 @@ async function streamOnce(messages, config, tools, onChunk, signal, genParams = 
   // JSON Mode：开关开启且服务商支持时强制输出合法 JSON（OpenAI 兼容参数）
   if (structured && caps.responseFormat) body.response_format = { type: "json_object" };
 
-  const resp = await fetch(`${config.baseURL}/chat/completions`, {
+  const resp = await fetch(resolveApiUrl(config, "chat"), {
     method: "POST",
     headers: await authHeaders(config),
     body: JSON.stringify(body),
@@ -156,7 +174,7 @@ async function streamOnce(messages, config, tools, onChunk, signal, genParams = 
 // 通过 Formula fiber 执行一次工具（web-search 为 protected，结果在 encrypted_output）
 // 同时尝试从响应中提取可读的搜索来源（title/url），供前端展示
 export async function runFiber(config, name, args, signal) {
-  const resp = await fetch(`${config.baseURL}/formulas/${FORMULA_URI}/fibers`, {
+  const resp = await fetch(resolveApiUrl(config, "fibers"), {
     method: "POST",
     headers: await authHeaders(config),
     body: JSON.stringify({ name, arguments: args }),
