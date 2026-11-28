@@ -19,16 +19,30 @@ const TOOL_AUTO_RETRY = 2; // 工具暂时性错误自动重试次数（指数�
 // 按 baseURL 缓存联网搜索工具声明（声明是静态的；不同 Kimi 端点/账号各存一份）
 const toolsCache = new Map();
 
-// 后端代理地址：非空时所有请求走后端（key 由服务端注入，前端不暴露）
-// 本地开发填 http://localhost:8787；生产填 workers 地址；留空则走原直发模式
-// 用户在浏览器 console 里 localStorage.setItem("morandi-chat-backend-url","http://localhost:8787") 即可切换
-const BACKEND_URL = (() => {
-  try { return localStorage.getItem("morandi-chat-backend-url") || ""; } catch { return ""; }
-})();
+// 后端代理地址：非空时所有请求走后端（key 由服务端注入，前端不暴露）。
+// 远端 HTTPS 页面不能访问用户电脑上的 localhost；检测到这种配置时自动忽略，
+// 否则浏览器只会报没有上下文的 "Failed to fetch"。
+function backendURL() {
+  try {
+    const raw = (localStorage.getItem("morandi-chat-backend-url") || "").trim().replace(/\/+$/, "");
+    if (!raw) return "";
+    const parsed = new URL(raw);
+    const loopback = ["localhost", "127.0.0.1", "::1"].includes(parsed.hostname);
+    const pageIsLocal = ["localhost", "127.0.0.1", "::1"].includes(globalThis.location?.hostname || "");
+    if (loopback && !pageIsLocal) {
+      console.warn("[请求] 远端页面无法访问 localhost 后端，已改回模型服务商直连");
+      return "";
+    }
+    return raw;
+  } catch {
+    return "";
+  }
+}
 
 // 统一解析 API 地址：走后端代理时路径变 /api/...；直发模式保持原路径
 function resolveApiUrl(config, type) {
-  if (BACKEND_URL) return `${BACKEND_URL}/api/${type}`;
+  const backend = backendURL();
+  if (backend) return `${backend}/api/${type}`;
   if (type === "chat") return `${config.baseURL}/chat/completions`;
   if (type === "tools") return `${config.baseURL}/formulas/${FORMULA_URI}/tools`;
   if (type === "fibers") return `${config.baseURL}/formulas/${FORMULA_URI}/fibers`;
@@ -38,25 +52,41 @@ function resolveApiUrl(config, type) {
 async function authHeaders(config) {
   const headers = { "Content-Type": "application/json" };
   // 走后端时 key 由服务端注入，前端不带
-  if (!BACKEND_URL) headers.Authorization = `Bearer ${config.apiKey}`;
+  if (!backendURL()) headers.Authorization = `Bearer ${config.apiKey}`;
   return headers;
+}
+
+function connectivityError(endpoint, error) {
+  if (error?.name === "AbortError") return error;
+  const proxy = backendURL();
+  const extra = proxy
+    ? `当前后端代理是 ${proxy}，请确认服务已启动且允许跨域。`
+    : "请检查网络连接、模型服务商是否允许浏览器跨域，或配置可用的后端代理。";
+  return new Error(`无法连接 ${endpoint}。${extra} 原始错误：${error?.message || error}`);
 }
 
 // 获取联网搜索工具声明（进程内缓存，声明是静态的）
 async function getWebSearchTools(config) {
   // 走后端代理时所有配置共用同一份声明；直发模式仍按服务商 baseURL 分别缓存
-  const cacheKey = BACKEND_URL ? `backend:${BACKEND_URL}` : config.baseURL;
+  const backend = backendURL();
+  const cacheKey = backend ? `backend:${backend}` : config.baseURL;
   const cached = toolsCache.get(cacheKey);
   if (cached) return cached;
-  const resp = await fetch(resolveApiUrl(config, "tools"), {
-    headers: BACKEND_URL ? {} : { Authorization: `Bearer ${config.apiKey}` },
-  });
+  const endpoint = resolveApiUrl(config, "tools");
+  let resp;
+  try {
+    resp = await fetch(endpoint, {
+      headers: backend ? {} : { Authorization: `Bearer ${config.apiKey}` },
+    });
+  } catch (error) {
+    throw connectivityError(endpoint, error);
+  }
   if (!resp.ok) {
     const t = await resp.text();
     throw new Error(`获取联网搜索工具失败 (${resp.status})：${t.slice(0, 200)}`);
   }
   const data = await resp.json();
-  toolsCache.set(config.baseURL, data.tools);
+  toolsCache.set(cacheKey, data.tools);
   return data.tools;
 }
 
@@ -86,12 +116,18 @@ async function streamOnce(messages, config, tools, onChunk, signal, genParams = 
   // JSON Mode：开关开启且服务商支持时强制输出合法 JSON（OpenAI 兼容参数）
   if (structured && caps.responseFormat) body.response_format = { type: "json_object" };
 
-  const resp = await fetch(resolveApiUrl(config, "chat"), {
-    method: "POST",
-    headers: await authHeaders(config),
-    body: JSON.stringify(body),
-    signal,
-  });
+  const endpoint = resolveApiUrl(config, "chat");
+  let resp;
+  try {
+    resp = await fetch(endpoint, {
+      method: "POST",
+      headers: await authHeaders(config),
+      body: JSON.stringify(body),
+      signal,
+    });
+  } catch (error) {
+    throw connectivityError(endpoint, error);
+  }
 
   if (!resp.ok) {
     const errText = await resp.text();
@@ -174,12 +210,18 @@ async function streamOnce(messages, config, tools, onChunk, signal, genParams = 
 // 通过 Formula fiber 执行一次工具（web-search 为 protected，结果在 encrypted_output）
 // 同时尝试从响应中提取可读的搜索来源（title/url），供前端展示
 export async function runFiber(config, name, args, signal) {
-  const resp = await fetch(resolveApiUrl(config, "fibers"), {
-    method: "POST",
-    headers: await authHeaders(config),
-    body: JSON.stringify({ name, arguments: args }),
-    signal,
-  });
+  const endpoint = resolveApiUrl(config, "fibers");
+  let resp;
+  try {
+    resp = await fetch(endpoint, {
+      method: "POST",
+      headers: await authHeaders(config),
+      body: JSON.stringify({ name, arguments: args }),
+      signal,
+    });
+  } catch (error) {
+    throw connectivityError(endpoint, error);
+  }
   if (!resp.ok) {
     const t = await resp.text();
     throw new Error(`联网搜索执行失败 (${resp.status})：${t.slice(0, 200)}`);
