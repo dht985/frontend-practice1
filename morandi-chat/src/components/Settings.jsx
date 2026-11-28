@@ -216,9 +216,7 @@ export default function Settings({ open, config, onUpsert, onActivate, onDelete,
             {editing.caps.video && (
               <span className="text-[10px] px-2 py-0.5 rounded-full bg-peachsoft border border-peach/40 text-ink">视频理解</span>
             )}
-            {editing.caps.fileExtract && (
-              <span className="text-[10px] px-2 py-0.5 rounded-full bg-blushsoft border border-blush/50 text-ink">文档解析</span>
-            )}
+            <span className="text-[10px] px-2 py-0.5 rounded-full bg-blushsoft border border-blush/50 text-ink">本地文档解析</span>
             <span className="text-[10px] px-2 py-0.5 rounded-full bg-white/70 border border-line/70 text-muted">图片</span>
             <span className="text-[10px] px-2 py-0.5 rounded-full bg-white/70 border border-line/70 text-muted">文本文件</span>
           </div>

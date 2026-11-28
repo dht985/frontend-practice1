@@ -1,12 +1,11 @@
-// 附件处理（按服务商能力分流，能力表见 providers.js）：
-// - 图片：所有服务商通用，读取为 base64 data URL 放进多模态 content
-// - 视频：仅 Kimi —— POST /files（purpose=video），用 ms://<file_id> 引用
-// - 文档：
-//     Kimi → POST /files（purpose=file-extract），服务端解析后取回文本
-//     其他 → 纯文本类文件（txt/md/csv/代码等）本地直接读取注入；Office/PDF 等跳过
-// - 音频：目前所有服务商均不支持，标记为跳过
+// 附件处理全部在浏览器本地完成，不依赖服务商的 /files 上传接口：
+// - 图片：读取为 base64 data URL 放进多模态 content
+// - 视频：本地抽取关键帧，作为多模态图片发送（不把原视频传给第三方存储）
+// - 文档：纯文本直接读取；PDF/DOCX/XLSX/PPTX 在浏览器内解析为文本
+// - 音频与旧版二进制 Office（doc/xls/ppt）暂不支持，明确提示用户转换格式
 
 import { getProvider } from "./providers";
+import { extractLocalDocument, extractVideoFrames } from "./localParsers";
 
 const IMAGE_EXT = ["jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif"];
 const VIDEO_EXT = ["mp4", "mpeg", "mpg", "mov", "avi", "flv", "webm", "wmv", "3gp", "3gpp"];
@@ -21,8 +20,10 @@ const DOC_EXT = [
   "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
   "dot", "epub", "mobi", ...TEXT_EXT,
 ];
+const LOCAL_DOC_EXT = ["pdf", "docx", "xlsx", "pptx"];
+const LEGACY_DOC_EXT = ["doc", "xls", "ppt", "dot", "epub", "mobi"];
 
-const MAX_VIDEO_MB = 90; // 视频必须走文件上传，服务端整体请求体上限 100M
+const MAX_VIDEO_MB = 90; // 本地解码大视频会占用较多内存，保留 90MB 上限
 const MAX_FILE_MB = 100;
 const MAX_TEXT_CHARS = 200000; // 本地文本注入上限，避免上下文爆炸
 
@@ -63,47 +64,12 @@ function extOf(file) {
   return (file.name.split(".").pop() || "").toLowerCase();
 }
 
-async function uploadFile(file, purpose, config) {
-  const form = new FormData();
-  form.append("purpose", purpose);
-  form.append("file", file, file.name);
-
-  const resp = await fetch(`${config.baseURL}/files`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${config.apiKey}` }, // 浏览器自动补 multipart boundary
-    body: form,
-  });
-  if (!resp.ok) {
-    const t = await resp.text();
-    throw new Error(`文件「${file.name}」上传失败 (${resp.status})：${t.slice(0, 150)}`);
+function localProcessError(file, error) {
+  const raw = String(error?.message || error || "未知错误");
+  if (/password/i.test(raw)) {
+    return new Error(`文件「${file.name}」有密码保护，请解锁后重试`);
   }
-  return resp.json(); // { id, filename, mime_type, size_bytes, purpose, extract_status }
-}
-
-// 轮询文档解析状态，ready 后取回抽取文本
-async function fetchExtractedText(fileId, config) {
-  for (let i = 0; i < 30; i++) {
-    const infoResp = await fetch(`${config.baseURL}/files/${fileId}`, {
-      headers: { Authorization: `Bearer ${config.apiKey}` },
-    });
-    if (infoResp.ok) {
-      const info = await infoResp.json();
-      if (info.extract_status === "ready" || info.status === "ready") break;
-      if (info.extract_status === "error" || info.status === "error") {
-        throw new Error("文件内容解析失败");
-      }
-    }
-    await new Promise((r) => setTimeout(r, 1500));
-  }
-
-  const contentResp = await fetch(`${config.baseURL}/files/${fileId}/content`, {
-    headers: { Authorization: `Bearer ${config.apiKey}` },
-  });
-  if (!contentResp.ok) {
-    const t = await contentResp.text();
-    throw new Error(`文件内容获取失败 (${contentResp.status})：${t.slice(0, 150)}`);
-  }
-  return contentResp.text();
+  return new Error(`文件「${file.name}」本地处理失败：${raw}`);
 }
 
 /**
@@ -152,17 +118,23 @@ export async function prepareAttachments(files, config, onHint) {
       const url = await readAsDataURL(file);
       parts.push({ type: "image_url", image_url: { url } });
     } else if (kind === "video") {
-      onHint?.(`正在上传视频 ${file.name}`);
-      const uploaded = await uploadFile(file, "video", config);
-      parts.push({ type: "video_url", video_url: { url: `ms://${uploaded.id}` } });
-    } else if (caps.fileExtract) {
-      // Kimi：服务端文档解析（Word/PPT/Excel/PDF/文本等）
-      onHint?.(`正在解析文档 ${file.name}`);
-      const uploaded = await uploadFile(file, "file-extract", config);
-      const text = await fetchExtractedText(uploaded.id, config);
+      onHint?.(`正在本地提取视频关键帧 ${file.name}`);
+      let extracted;
+      try {
+        extracted = await extractVideoFrames(file);
+      } catch (error) {
+        throw localProcessError(file, error);
+      }
+      const { frames, duration } = extracted;
       systemMessages.push({
         role: "system",
-        content: `用户上传了文件《${file.name}》，以下是该文件提取出的内容，请据此回答用户的问题：\n\n${text}`,
+        content:
+          `用户上传了视频《${file.name}》（约 ${duration.toFixed(1)} 秒）。` +
+          `原视频仅在浏览器本地处理，以下是按时序抽取的 ${frames.length} 帧关键画面，` +
+          "请结合画面回答；不要假设未出现在画面中的动作或对话。",
+      });
+      frames.forEach((frame) => {
+        parts.push({ type: "image_url", image_url: { url: frame.dataUrl } });
       });
     } else if (TEXT_EXT.includes(ext)) {
       // 其他服务商：纯文本类本地读取后直接注入
@@ -175,8 +147,25 @@ export async function prepareAttachments(files, config, onHint) {
         role: "system",
         content: `用户上传了文件《${file.name}》，以下是该文件的完整内容，请据此回答用户的问题：\n\n${text}`,
       });
+    } else if (LOCAL_DOC_EXT.includes(ext)) {
+      onHint?.(`正在浏览器内解析 ${file.name}`);
+      let text;
+      try {
+        text = await extractLocalDocument(file, ext);
+      } catch (error) {
+        throw localProcessError(file, error);
+      }
+      systemMessages.push({
+        role: "system",
+        content: `用户上传了文件《${file.name}》，以下是浏览器本地提取的内容，请据此回答用户的问题：\n\n${text}`,
+      });
+    } else if (LEGACY_DOC_EXT.includes(ext)) {
+      skipped.push({
+        name: file.name,
+        reason: "旧版 Office/电子书格式无法在浏览器内可靠解析，请另存为 DOCX、XLSX、PPTX 或 PDF",
+      });
     } else {
-      skipped.push({ name: file.name, reason: "当前服务商暂不支持该类文档解析（仅 Kimi 支持 Word/PPT/Excel/PDF）" });
+      skipped.push({ name: file.name, reason: "不支持该文件格式" });
     }
   }
 
