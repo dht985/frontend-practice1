@@ -39,6 +39,10 @@ function backendURL() {
   }
 }
 
+export function hasUsableBackend() {
+  return Boolean(backendURL());
+}
+
 // 统一解析 API 地址：走后端代理时路径变 /api/...；直发模式保持原路径
 function resolveApiUrl(config, type) {
   const backend = backendURL();

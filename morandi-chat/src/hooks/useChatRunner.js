@@ -6,7 +6,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { setAllowThirdPartyFetch } from "../api/fetcher";
-import { runFiber, streamChat } from "../api/chat";
+import { hasUsableBackend, runFiber, streamChat } from "../api/chat";
 import { formatSize, kindOf, prepareAttachments } from "../api/files";
 import { runLocalTool } from "../api/tools";
 import { isNativeTool, runNativeTool } from "../api/nativeTools";
@@ -32,6 +32,7 @@ export default function useChatRunner({
   activeId,
   activeConv,
   handleNew,
+  setSettingsOpen,
   // 服务商与生成参数
   activeConfig,
   activeCaps,
@@ -59,6 +60,7 @@ export default function useChatRunner({
   const confirmResolversRef = useRef(new Map());
   // 仅放展示需要的信息（callId → {name, args}），触发气泡渲染确认按钮
   const [pendingConfirms, setPendingConfirms] = useState({});
+  const canSend = Boolean(activeConfig.apiKey) || hasUsableBackend();
 
   // 把工作台里的「允许第三方抓取源」同步给抓取层（默认开启；自建端点始终优先）
   useEffect(() => {
@@ -192,7 +194,7 @@ export default function useChatRunner({
   const continueAfterToolRetry = async (convId, toolName, resultStr) => {
     if (isStreaming) return;
     const conv = conversations.find((c) => c.id === convId);
-    if (!conv?.tree || !activeConfig.apiKey) return;
+    if (!conv?.tree || !canSend) return;
 
     const chain = visibleChain(conv.tree);
     const last = chain[chain.length - 1]?.node;
@@ -366,9 +368,9 @@ export default function useChatRunner({
 
   const handleSend = async (text, options = {}) => {
     const { webSearch = false, agentMode = false, files = [], retry = false, regenerate = false, editIndex = -1 } = options;
-    if (!activeConfig.apiKey) {
+    if (!canSend) {
       setSettingsOpen(true);
-      return;
+      return false;
     }
     const useWebSearch = webSearch && activeCaps.webSearch;
     const enabledTools = toolLib.filter((t) => t.enabled);
@@ -781,6 +783,7 @@ export default function useChatRunner({
 
   return {
     isStreaming,
+    canSend,
     pendingConfirms,
     handleSend,
     handleStop,

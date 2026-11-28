@@ -223,4 +223,54 @@ describe("App 整链路", () => {
     expect(typeof traces[0].durationMs).toBe("number");
     expect(traces[0].contentLength).toBe(2);
   });
+
+  it("没有 Key 且没有后端代理时保留草稿，不把输入清空", async () => {
+    localStorage.setItem(
+      CONFIG_KEY,
+      JSON.stringify({
+        profiles: [{
+          id: "p1",
+          provider: "kimi",
+          baseURL: "https://api.mock/v1",
+          apiKey: "",
+          model: "kimi-k3",
+          persistKey: true,
+        }],
+        activeId: "p1",
+      }),
+    );
+    const calls = mockProvider(async () => textResponse("不应发送"));
+    render(<App />);
+
+    await sendMessage("这段草稿不能丢");
+
+    await waitFor(() => expect(screen.getByText("API 设置")).toBeTruthy());
+    expect(screen.getByPlaceholderText("输入消息…").value).toBe("这段草稿不能丢");
+    expect(calls).toHaveLength(0);
+  });
+
+  it("后端代理模式允许空 Key 发送", async () => {
+    localStorage.setItem("morandi-chat-backend-url", "http://localhost:8787");
+    localStorage.setItem(
+      CONFIG_KEY,
+      JSON.stringify({
+        profiles: [{
+          id: "p1",
+          provider: "kimi",
+          baseURL: "https://api.mock/v1",
+          apiKey: "",
+          model: "kimi-k3",
+          persistKey: true,
+        }],
+        activeId: "p1",
+      }),
+    );
+    const calls = mockProvider(async () => textResponse("后端回答"));
+    render(<App />);
+
+    await sendMessage("通过后端发送");
+
+    await waitFor(() => expect(screen.getByText("后端回答")).toBeTruthy());
+    expect(calls[0].url).toBe("http://localhost:8787/api/chat");
+  });
 });

@@ -21,7 +21,7 @@ const SUGGESTIONS = [
   { icon: "✍️", dot: "bg-blush/80", title: "润色文字", text: "帮我把一段话润色得更专业、更简洁" },
 ];
 
-export default function ChatArea({ messages, entries = [], liveStream = null, trimNotice = null, isStreaming, model, webSearchAvailable = false, agentAvailable = false, onSend, onStop, onContinue, canContinue, onRetry, onRegenerate, onExport, onOpenWorkbench, onSwitchVersion, onOpenSidebar, profiles = [], activeProfileId, onSwitchProfile, pendingConfirms = {}, onRespondToolConfirm, onRetryTool, fullResultsMap }) {
+export default function ChatArea({ messages, entries = [], liveStream = null, trimNotice = null, isStreaming, sendReady = true, model, webSearchAvailable = false, agentAvailable = false, onSend, onStop, onContinue, canContinue, onRetry, onRegenerate, onExport, onOpenWorkbench, onSwitchVersion, onOpenSidebar, profiles = [], activeProfileId, onSwitchProfile, pendingConfirms = {}, onRespondToolConfirm, onRetryTool, fullResultsMap }) {
   // 传给 MessageBubble 的回调统一用 ref 转发：它是 React.memo 组件，
   // 回调引用每次渲染都变的话 memo 会完全失效。
   const cbRef = useRef({});
@@ -129,6 +129,10 @@ export default function ChatArea({ messages, entries = [], liveStream = null, tr
     if (!content && !attachments.length) return;
     // 发送时若还在聆听，取消识别并阻止 onend 把旧文本写回
     if (speech.listening) speech.cancel();
+    if (!sendReady) {
+      onSend(content, { webSearch, agentMode, files: attachments.map((a) => a.file), editIndex: editingIndex ?? -1 });
+      return;
+    }
     onSend(content, { webSearch, agentMode, files: attachments.map((a) => a.file), editIndex: editingIndex ?? -1 });
     attachments.forEach((a) => a.preview && URL.revokeObjectURL(a.preview));
     setAttachments([]);

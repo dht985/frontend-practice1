@@ -268,6 +268,7 @@ export default function App() {
   // 请求编排（工具步骤 / 确认 / 流式回调 / 发送 / 停止 / 继续 / 重试）都在这个 hook 里
   const {
     isStreaming,
+    canSend,
     pendingConfirms,
     handleSend,
     handleStop,
@@ -284,6 +285,7 @@ export default function App() {
     activeId,
     activeConv,
     handleNew,
+    setSettingsOpen,
     activeConfig,
     activeCaps,
     workbench,
@@ -373,6 +375,7 @@ export default function App() {
         trimNotice={trimNotice && trimNotice.convId === activeId ? trimNotice : null}
         onSwitchVersion={switchVersion}
         isStreaming={isStreaming}
+        sendReady={canSend}
         model={`${getProvider(activeConfig.provider).name} · ${activeConfig.model || "未设置模型"}`}
         webSearchAvailable={activeCaps.webSearch}
         agentAvailable={getEnabledNativeDecls(nativeToolSettings).length > 0 || toolLib.some((t) => t.enabled) || activeCaps.webSearch}
